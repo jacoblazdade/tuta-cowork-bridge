@@ -140,3 +140,40 @@ def test_parse_date():
     assert parse_date("2026-10-02T10:00:00+02:00") == 1790899200000 + 8 * 3_600_000
     with pytest.raises(InputError):
         parse_date("yesterday")
+
+
+async def test_internationalized_addresses_do_not_break_listing():
+    """The vendored formatter raises UnicodeEncodeError for a non-ASCII address; one such
+    sender used to fail every list/search page containing it."""
+    from datetime import datetime, timezone
+
+    import tuta.message_builder as message_builder
+    from fakes import EMAIL, PASSWORD, FakeTutaClient, SyntheticMail, default_mails
+    from tuta_cowork_bridge.credentials import TutaCredentials
+    from tuta_cowork_bridge.mail import MailReader
+    from tuta_cowork_bridge.session import TutaSession
+
+    idn = SyntheticMail(
+        elem_id="U00000000001", folder="1", sender=("José Example", "jose@café.example"),
+        to=[("Zoë", "zoë@example.org"), ("Owner", EMAIL)], subject="Unicode sender", body_html="<p>Hi</p>",
+        received=datetime(2026, 11, 1, tzinfo=timezone.utc),
+    )
+    bare = SyntheticMail(
+        elem_id="U00000000002", folder="1", sender=("", "info@bücher.example"), to=[("Owner", EMAIL)],
+        subject="No display name", body_html="<p>Hi</p>", received=datetime(2026, 11, 2, tzinfo=timezone.utc),
+    )
+    client = FakeTutaClient(default_mails(3) + [idn, bare])
+    reader = MailReader(TutaSession(lambda: TutaCredentials(EMAIL, PASSWORD, None), client_factory=lambda: client))
+
+    page = await reader.list_emails("inbox", limit=10)
+    by_subject = {e["subject"]: e for e in page["emails"]}
+    assert by_subject["Unicode sender"]["from"] == "José Example <jose@café.example>"
+    assert by_subject["Unicode sender"]["to"] == "Zoë <zoë@example.org>"
+    assert by_subject["No display name"]["from"] == "info@bücher.example"
+    assert any(e["subject"].startswith(("Report", "Invoice", "Project")) for e in page["emails"])  # rest of the page survives
+
+    found = await reader.search_emails("inbox", sender="café")
+    assert [e["subject"] for e in found["emails"]] == ["Unicode sender"]
+
+    # ASCII addresses still go through the vendored formatter (RFC 5322 quoting kept)
+    assert message_builder._format_address("Doe, Jane", "jane@example.org") == '"Doe, Jane" <jane@example.org>'

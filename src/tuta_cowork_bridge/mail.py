@@ -36,6 +36,30 @@ from .session import TutaSession  # noqa: E402
 
 log = logging.getLogger(__name__)
 
+
+def _install_unicode_safe_address_formatter() -> None:
+    """tuta.message_builder._format_address uses email.utils.formataddr, which raises
+    UnicodeEncodeError for internationalized (non-ASCII) addresses such as jose@café.de.
+    One such sender made every list/search page containing it fail. The vendored helpers
+    import the function at call time, so replacing the module attribute is enough."""
+    import tuta.message_builder as message_builder
+
+    original = message_builder._format_address
+    if getattr(original, "_tcb_unicode_safe", False):
+        return
+
+    def format_address(name: str, address: str) -> str:
+        try:
+            return original(name, address)
+        except UnicodeEncodeError:
+            return f"{name} <{address}>" if name else address
+
+    format_address._tcb_unicode_safe = True  # type: ignore[attr-defined]
+    message_builder._format_address = format_address
+
+
+_install_unicode_safe_address_formatter()
+
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 SYSTEM_FOLDERS = {"inbox": "1", "sent": "2", "trash": "3", "archive": "4", "spam": "5", "drafts": "6"}
 GENERATED_MIN_ID = "------------"
