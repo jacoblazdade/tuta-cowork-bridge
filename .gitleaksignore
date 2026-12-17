@@ -1,0 +1,4 @@
+# Findings reviewed and accepted. One fingerprint per line (commit:file:rule:line).
+# Public demo key of examples/synthetic_server.py (a made-up mailbox, no account behind it),
+# shown in a curl example in that commit.
+5f456621220b5441082f8330e263d02c678be171:examples/synthetic_server.py:curl-auth-header:9

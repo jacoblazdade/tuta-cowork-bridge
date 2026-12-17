@@ -6,7 +6,9 @@ fake Tuta client from the test suite: about thirty made-up emails, no Tuta accou
 Keychain, no network access. Nothing here is a secret; the API key is fixed and public.
 
     uv run python examples/synthetic_server.py          # http://127.0.0.1:8099
-    curl -H "X-API-Key: synthetic-demo-key-not-a-secret-0000" http://127.0.0.1:8099/api/v1/emails?limit=3
+    curl -H @examples/synthetic-key.header http://127.0.0.1:8099/api/v1/emails?limit=3
+
+The header file holds the public demo key (SYNTHETIC_API_KEY below).
 
 From a Docker Desktop container (n8n): http://host.docker.internal:8099/api/v1/...
 """
