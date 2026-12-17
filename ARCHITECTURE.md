@@ -10,6 +10,7 @@ HTTPS ingress (Tailscale Funnel by default; any TLS reverse proxy works)
 ┌──────────────────────── tuta-cowork-bridge (one Python process) ────────────────────────┐
 │ http.Guard (ASGI)   auth → rate limit → path → Origin → body cap → tool allowlist      │
 │ MCP SDK app         Host/Origin checks, JSON-RPC, protocol negotiation                  │
+│ rest.RestApi        /api/v1 GET routes onto the same reader and runner (read-only)      │
 │ tools.py            7 read-only tools, timeouts, concurrency cap, sanitized errors      │
 │ mail.MailReader     bounded scans, filters, read/metadata/thread                        │
 │ session.TutaSession one Tuta login, re-login on expiry, login backoff                  │
@@ -75,7 +76,8 @@ Folder names are cached in memory for 5 minutes. Nothing is written to disk.
 |---|---|
 | Tuta 401/440 (session expired) | drop session, log in again, retry once |
 | Network error | retry once after 1 s, then a sanitized error to the client |
-| Login failure | exponential backoff per reason (credentials 5 min → 1 h, network 15 s, 429 2 min) |
+| Login failure | exponential backoff per reason (credentials 5 min → 1 h, network 15 s, 429 2 min); a credentials pause ends early once the stored credentials change |
+| stdio: stdin closed or SIGTERM/SIGINT/SIGHUP | log out of Tuta, exit |
 | Tuta 474 (client too old) | error telling the owner an upstream update is needed |
 | Keychain locked / missing items | API key missing → process exits and launchd retries every 30 s; Tuta items missing → tool calls return a configuration error |
 | Crash | launchd restarts the agent |

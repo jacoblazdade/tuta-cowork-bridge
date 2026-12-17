@@ -16,7 +16,7 @@ from mcp.types import ToolAnnotations
 from . import __version__
 from .credentials import CredentialError
 from .mail import DEFAULT_BODY_CHARS, DEFAULT_SCAN, InputError, MailReader
-from .session import LoginUnavailable, TutaAPIError, TutaSession
+from .session import CREDENTIAL_REASONS, LoginUnavailable, TutaAPIError, TutaSession, login_failure_reason
 from .write import MAX_BATCH, MailWriter
 
 log = logging.getLogger(__name__)
@@ -79,38 +79,72 @@ DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempote
 SEND = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)
 
 
+def _login_hint(reason: str) -> str:
+    if reason in CREDENTIAL_REASONS:
+        return ("The owner has to re-enter the Tuta credentials (scripts/setup.sh --credentials); "
+                "the bridge then logs in again on the next call, no restart needed.")
+    return "Ask the owner to check the bridge logs."
+
+
+# Error kinds of ToolRunner.run and the HTTP status the REST adapter gives each.
+ERROR_KINDS = {
+    "invalid_request": 400,
+    "not_found": 404,
+    "login_unavailable": 503,
+    "credentials_unavailable": 503,
+    "upstream_rate_limited": 503,
+    "upstream_error": 502,
+    "timeout": 504,
+    "internal_error": 500,
+}
+
+
 class ToolRunner:
     def __init__(self, timeout: float, max_concurrent: int):
         self._timeout = timeout
         self._sem = asyncio.Semaphore(max_concurrent)
 
     async def __call__(self, name: str, coro: Awaitable[Any]) -> dict:
+        """Result for an MCP tool: the data, or {"error": message}."""
+        return (await self.run(name, coro))[0]
+
+    async def run(self, name: str, coro: Awaitable[Any]) -> tuple[dict, str | None]:
+        """(result, error kind). The kind is None on success, else one of ERROR_KINDS; the
+        result is then {"error": message} with a message that is safe to show to a client."""
         try:
             async with self._sem:
-                return await asyncio.wait_for(coro, self._timeout)
+                return await asyncio.wait_for(coro, self._timeout), None
         except InputError as e:
-            return {"error": str(e)}
+            return {"error": str(e)}, "invalid_request"
         except LoginUnavailable as e:
-            return {"error": f"Tuta login is paused for {e.retry_in}s after a failure ({e.reason}). Ask the owner to check the bridge logs."}
+            return {"error": f"Tuta login is paused for {e.retry_in}s after a failure ({e.reason}). "
+                             f"{_login_hint(e.reason)}"}, "login_unavailable"
         except CredentialError:
             log.error("%s: credentials unavailable", name)
-            return {"error": "Bridge credentials are unavailable (keychain locked or not configured). Ask the owner to check the bridge."}
+            return {"error": "Bridge credentials are unavailable (keychain locked or not configured). "
+                             "Ask the owner to check the bridge."}, "credentials_unavailable"
         except TutaAPIError as e:
+            reason = login_failure_reason(e)
+            if reason:  # already logged by the session
+                return {"error": f"Tuta login failed ({reason}). {_login_hint(reason)}"}, "login_unavailable"
             code = e.status_code
             log.warning("%s: Tuta API error HTTP %s", name, code)
             if code == 404:
-                return {"error": "Not found in the mailbox (it may have been deleted or moved)."}
+                return {"error": "Not found in the mailbox (it may have been deleted or moved)."}, "not_found"
             if code == 429:
-                return {"error": "Tuta is rate limiting requests; try again in a minute."}
+                return {"error": "Tuta is rate limiting requests; try again in a minute."}, "upstream_rate_limited"
             if code == 474:
-                return {"error": "Tuta rejected the client version; the bridge needs an upstream update."}
-            return {"error": f"Tuta API error (HTTP {code}); try again later."}
+                return {"error": "Tuta rejected the client version; the bridge needs an upstream update."}, "upstream_error"
+            return {"error": f"Tuta API error (HTTP {code}); try again later."}, "upstream_error"
         except asyncio.TimeoutError:
             log.warning("%s: timed out", name)
-            return {"error": f"Timed out after {int(self._timeout)}s; try a narrower request."}
+            return {"error": f"Timed out after {int(self._timeout)}s; try a narrower request."}, "timeout"
         except Exception as e:  # never leak internals or server text to the client
+            reason = login_failure_reason(e)
+            if reason:
+                return {"error": f"Tuta login failed ({reason}). {_login_hint(reason)}"}, "login_unavailable"
             log.exception("%s failed: %s", name, type(e).__name__)
-            return {"error": "Internal error in the bridge; the owner can check its logs."}
+            return {"error": "Internal error in the bridge; the owner can check its logs."}, "internal_error"
 
 
 def build_server(reader: MailReader, tuta: TutaSession, runner: ToolRunner, source_url: str,

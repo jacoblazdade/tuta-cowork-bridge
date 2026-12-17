@@ -137,11 +137,50 @@ claude mcp get tuta-mail
 For a client without header support, `tuta-cowork-bridge stdio` serves the same tools over
 stdio (it logs in to Tuta separately).
 
+### Connect the Claude desktop app (same machine, no port)
+
+The app starts the bridge itself over stdio. Point an entry under `mcpServers` in
+`~/Library/Application Support/Claude/claude_desktop_config.json` at the launcher, using its
+absolute path:
+
+```json
+{"command": "/absolute/path/to/scripts/mcp-stdio.sh"}
+```
+
+`scripts/mcp-stdio.sh` loads `bridge.env`, so the write groups, send allowlist, daily limits and
+audit log are the same as the service's. It needs no API key and opens no port. The launchd
+service is not needed for this path. The HTTP guard does not run here: no API key, Origin or
+request-body checks and no per-minute rate limit, because the only client is the process that
+started the bridge. Quit and reopen the app to restart the bridge.
+
+How this path behaves:
+
+- **Nothing shows up in `launchctl list`, and `scripts/status.sh` reports "not loaded".** The app
+  owns the process. Check it with the `connector_status` tool, `pgrep -fl 'tuta-cowork-bridge stdio'`
+  and `scripts/logs.sh`.
+- **One Tuta login per bridge process, made on the first mailbox call**, with the credentials from
+  the Keychain. The app may start more than one bridge (for example one per window type); each
+  logs in on its own. The session lives in memory only and is logged out when the app closes the
+  bridge or stops it with a signal.
+- **After changing your Tuta password** (Tuta closes the other sessions): run
+  `scripts/setup.sh --credentials`. A running bridge notices the new Keychain values on the next
+  call and logs in again; no restart is needed. Until then tool calls answer with
+  "Tuta login failed (rejected credentials)" and the bridge makes no further login attempts.
+
+### Connect n8n, a web application or other local software
+
+The service also answers plain `GET` requests under `/api/v1` (folders, listing, search, read,
+health), read-only and behind the same API key. [docs/INTEGRATION.md](docs/INTEGRATION.md) has
+the endpoint reference, the n8n and Next.js setup, and a synthetic-mailbox server for trying an
+integration without a Tuta account. [docs/MUTATIONS.md](docs/MUTATIONS.md) describes the write
+tools and what is planned for them.
+
 ## Operating
 
 | Task | Command |
 |---|---|
-| Health (launchd, listener, authenticated probe, Funnel routes) | `scripts/status.sh` |
+| Health (launchd, listener, authenticated probe, REST health, Funnel routes) | `scripts/status.sh` |
+| REST health / login check | `scripts/api.sh /health` · `scripts/api.sh '/health?deep=true'` |
 | Start / stop / restart | `scripts/start.sh` · `scripts/stop.sh` · `scripts/restart.sh` |
 | Logs (redacted, no mail content) | `scripts/logs.sh [lines]` · `scripts/logs.sh -f` |
 | Public endpoint check | `scripts/external-check.sh <url>` |
@@ -177,6 +216,22 @@ that forwards the `X-API-Key` header:
   `TCB_API_KEY`), run `tuta-cowork-bridge serve`, front it with Tailscale Funnel, Caddy, etc.
 - **Container:** mount the credentials file read-only, set `TCB_HOST=0.0.0.0` and
   `TCB_ALLOW_NON_LOOPBACK=1`, and publish the port on `127.0.0.1` only.
+
+## What works
+
+Checked against synthetic mail in the test suite (`scripts/test.sh`); the read tools and login are
+also covered by `scripts/live-check.sh`, which prints counts only.
+
+| Area | State |
+|---|---|
+| Folders and labels | `list_folders`; with the `folders` group also `create_folder`, `rename_folder`, `label_emails` (existing labels only). No folder or label deletion. |
+| List and search | `list_emails`, `search_emails` (one folder per call, bounded scan). Senders and recipients with non-ASCII names or internationalized addresses are returned as they are. |
+| Read | `read_email`, `get_email_metadata`, `get_thread`. Reading never marks a message as read. |
+| Attachments | Names and MIME types only. No download, no upload, no sending with attachments. |
+| Drafts | The Drafts folder can be listed and its messages read. Drafts cannot be created, edited or sent. |
+| Move / trash | `organize` group: `move_emails` (inbox, archive, spam, custom folders), `trash_emails`, `restore_emails`, `mark_emails`. Trash is the only form of deletion. |
+| Send | `send` group: `send_email`, plain text, new message only, recipients limited by `TCB_SEND_ALLOWLIST`. No reply threading, BCC or attachments. |
+| Calendar, contacts, Drive | Not available. The upstream libraries have such functions; this bridge registers none of them. |
 
 ## Limitations
 

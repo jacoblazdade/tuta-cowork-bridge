@@ -31,6 +31,17 @@ except Exception:
     print("  authenticated probe failed (service down or key missing)")
 '
 
+echo "== REST API (/api/v1/health)"
+health=$(local_get /health 2>/dev/null || true)
+printf '%s' "$health" | /usr/bin/python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    print("  status:", d["status"], "| tuta session:", json.dumps(d["tuta_session"]))
+except Exception:
+    print("  no answer (service down or key missing)")
+'
+
 echo "== tailscale"
 ts="$(tailscale_bin)"
 if [[ -n "$ts" ]]; then

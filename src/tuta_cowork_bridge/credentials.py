@@ -48,6 +48,7 @@ class _Keychain:
         try:
             r = subprocess.run(
                 [SECURITY_BIN, "find-generic-password", "-s", self.service, "-a", name, "-w"],
+                stdin=subprocess.DEVNULL,  # under stdio, our stdin is the MCP channel
                 capture_output=True, text=True, timeout=20,
             )
         except (OSError, subprocess.TimeoutExpired) as e:

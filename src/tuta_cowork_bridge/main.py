@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Command line entry point.
 
-    tuta-cowork-bridge serve        Streamable HTTP on TCB_HOST:TCB_PORT (loopback only by default)
+    tuta-cowork-bridge serve        Streamable HTTP MCP and the read-only REST API (/api/v1) on
+                                    TCB_HOST:TCB_PORT (loopback only by default)
     tuta-cowork-bridge stdio        stdio transport for local clients (Claude Code / Desktop)
     tuta-cowork-bridge check        configuration self-check; prints no secret values
     tuta-cowork-bridge live-check   logs in to Tuta and prints counts only (no mail content)
@@ -15,10 +16,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import os
+import signal
 import subprocess
 import sys
-from typing import Callable
+from dataclasses import dataclass
+from typing import Any, Callable
 
 from . import __version__, vendor
 
@@ -31,13 +35,24 @@ from .credentials import CredentialError, CredentialStore  # noqa: E402
 from .http import Guard  # noqa: E402
 from .logs import register_secret, setup_logging  # noqa: E402
 from .mail import MailReader  # noqa: E402
+from .rest import PREFIX as API_PREFIX, RestApi  # noqa: E402
 from .session import TutaClient, TutaSession  # noqa: E402
 from .tools import ToolRunner, allowed_tools, build_server, verify_allowlist  # noqa: E402
 from .write import AuditLog, MailWriter  # noqa: E402
 
 
-def build(settings: Settings, store: CredentialStore | None = None,
-          client_factory: Callable = TutaClient, audit: AuditLog | None = None) -> tuple:
+@dataclass
+class Bridge:
+    """The one set of objects every transport uses: MCP over HTTP, MCP over stdio and REST."""
+    mcp: Any
+    tuta: TutaSession
+    store: CredentialStore
+    reader: MailReader
+    runner: ToolRunner
+
+
+def assemble(settings: Settings, store: CredentialStore | None = None,
+             client_factory: Callable = TutaClient, audit: AuditLog | None = None) -> Bridge:
     store = store or CredentialStore(settings)
 
     def load_tuta():
@@ -58,12 +73,23 @@ def build(settings: Settings, store: CredentialStore | None = None,
                             daily_send_limit=settings.daily_send_limit,
                             send_allowlist=settings.send_allowlist)
     mcp = build_server(reader, tuta, runner, settings.source_url, writer, settings.write_groups)
-    return mcp, tuta, store
+    return Bridge(mcp, tuta, store, reader, runner)
+
+
+def build(settings: Settings, store: CredentialStore | None = None,
+          client_factory: Callable = TutaClient, audit: AuditLog | None = None) -> tuple:
+    b = assemble(settings, store, client_factory, audit)
+    return b.mcp, b.tuta, b.store
 
 
 def build_http_app(settings: Settings, store: CredentialStore | None = None,
                    client_factory: Callable = TutaClient, audit: AuditLog | None = None) -> tuple:
-    mcp, tuta, store = build(settings, store, client_factory, audit)
+    """The network service: MCP Streamable HTTP at TCB_MCP_PATH and the read-only REST adapter
+    under /api/v1, behind one guard and on one Tuta session. Write groups are those of
+    settings.for_http()."""
+    settings = settings.for_http()
+    b = assemble(settings, store, client_factory, audit)
+    mcp, tuta, store = b.mcp, b.tuta, b.store
     api_key = store.api_key()  # fail fast if missing
     register_secret(api_key)
     security = TransportSecuritySettings(
@@ -79,9 +105,11 @@ def build_http_app(settings: Settings, store: CredentialStore | None = None,
         transport_security=security,
         host=settings.host,
     )
+    api = RestApi(b.reader, tuta, b.runner, store.status, settings.write_groups)
     app = Guard(inner, api_key=api_key, mcp_path=settings.mcp_path, allowed_tools=allowed_tools(settings.write_groups),
                 allowed_origins=settings.allowed_origins, max_body=settings.max_body_bytes,
-                rate_per_minute=settings.rate_per_minute)
+                rate_per_minute=settings.rate_per_minute, api=api, api_prefix=API_PREFIX,
+                allowed_hosts=settings.allowed_hosts)
     return app, mcp, tuta
 
 
@@ -98,6 +126,7 @@ def uvicorn_server(settings: Settings, app):
 
 
 async def _serve(settings: Settings) -> None:
+    settings = settings.for_http()
     app, mcp, tuta = build_http_app(settings)
     await verify_allowlist(mcp, allowed_tools(settings.write_groups))
     try:
@@ -107,12 +136,45 @@ async def _serve(settings: Settings) -> None:
 
 
 async def _stdio(settings: Settings) -> None:
+    """Ends when the client closes stdin or the process gets SIGTERM/SIGINT/SIGHUP. Either
+    way the Tuta session is logged out, so restarts of the client leave no sessions behind."""
     mcp, tuta, _ = build(settings)
     await verify_allowlist(mcp, allowed_tools(settings.write_groups))
+    loop = asyncio.get_running_loop()
+    signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    stopping: list[asyncio.Task] = []
+
+    async def stop() -> None:
+        # Not done by cancelling the transport: its stdin read runs in a thread that cannot
+        # be interrupted while the client keeps the pipe open.
+        logging.getLogger(__name__).info("stdio bridge stopping on a signal")
+        try:
+            await tuta.close()
+        finally:
+            _exit_now()
+
+    def on_signal() -> None:
+        if not stopping:
+            stopping.append(loop.create_task(stop()))
+
+    for sig in signals:
+        loop.add_signal_handler(sig, on_signal)
     try:
         await mcp.run_stdio_async()
     finally:
-        await tuta.close()
+        for sig in signals:
+            loop.remove_signal_handler(sig)
+        if stopping:
+            await stopping[0]
+        else:
+            await tuta.close()
+
+
+def _exit_now() -> None:
+    """Ends the process after a signal: the transport is still blocked reading stdin and
+    would keep the interpreter alive. The Tuta session is already logged out."""
+    logging.shutdown()
+    os._exit(0)
 
 
 def _vendor_pins() -> dict:
@@ -120,10 +182,10 @@ def _vendor_pins() -> dict:
     for name in vendor.UPSTREAMS:
         path = vendor.VENDOR_DIR / name
         try:
-            rev = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True, text=True,
-                                 timeout=10).stdout.strip()
-            tag = subprocess.run(["git", "-C", str(path), "describe", "--tags", "--exact-match"],
+            rev = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], stdin=subprocess.DEVNULL,
                                  capture_output=True, text=True, timeout=10).stdout.strip()
+            tag = subprocess.run(["git", "-C", str(path), "describe", "--tags", "--exact-match"],
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10).stdout.strip()
         except OSError:
             rev, tag = "", ""
         pins[name] = {"commit": rev or "unknown", "tag": tag or None}
@@ -147,6 +209,9 @@ async def _check(settings: Settings) -> int:
         "credentials_present": items,
         "tool_allowlist_ok": allowlist_ok,
         "write_groups": list(settings.write_groups),
+        "http_write_groups": list(settings.for_http().write_groups),
+        "rest_api": f"{API_PREFIX} (read-only)",
+        "local_hosts": list(settings.local_hosts),
         "send_allowlist_entries": len(settings.send_allowlist) if "send" in settings.write_groups else 0,
         "tools": sorted(allowed_tools(settings.write_groups)),
         "upstream": _vendor_pins(),

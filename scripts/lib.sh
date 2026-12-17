@@ -14,7 +14,8 @@ TCB_ENV_FILE="$TCB_CONFIG_DIR/bridge.env"
 
 # Load non-secret settings (KEY=VALUE lines) without executing the file; the file wins.
 if [[ -f "$TCB_ENV_FILE" ]]; then
-  while IFS='=' read -r key value; do
+  while IFS='=' read -r key value || [[ -n "$key" ]]; do  # || ...: last line without a newline
+    value="${value%$'\r'}"
     [[ "$key" =~ ^TCB_[A-Z_]+$ ]] || continue
     export "$key=$value"
   done < "$TCB_ENV_FILE"
@@ -48,4 +49,11 @@ local_rpc() {
     | curl -sS --max-time 60 -H @- -H 'Content-Type: application/json' \
         -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2025-06-18' \
         -d "$body" "$url"
+}
+
+# GET on the read-only REST API, e.g. local_get /health. Same handling of the API key.
+local_get() {
+  /usr/bin/security find-generic-password -s "$TCB_KEYCHAIN_SERVICE" -a TCB_API_KEY -w \
+    | sed 's/^/X-API-Key: /' \
+    | curl -sS --max-time 60 -H @- "http://127.0.0.1:$TCB_PORT/api/v1$1"
 }

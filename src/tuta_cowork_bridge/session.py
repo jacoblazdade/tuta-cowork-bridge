@@ -6,11 +6,15 @@
 - Transient network errors -> one retry.
 - Failed logins back off exponentially so a wrong password or 2FA problem can
   never turn into a stream of login attempts against the account.
+- A pause caused by rejected credentials ends early once the stored credentials differ
+  from the ones that failed (the owner re-entered them), so a password change needs no
+  restart of the bridge.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import time
@@ -23,11 +27,12 @@ from . import vendor
 vendor.setup()
 from tuta.api import Session, TutaAPIError, TutaClient  # noqa: E402
 
-from .credentials import TutaCredentials  # noqa: E402
+from .credentials import CredentialError, TutaCredentials  # noqa: E402
 
 log = logging.getLogger(__name__)
 
 LOGIN_TIMEOUT = 90
+CREDENTIAL_REASONS = ("rejected credentials", "second factor failed or missing")
 TRANSIENT = (aiohttp.ClientConnectionError, aiohttp.ServerTimeoutError, asyncio.TimeoutError)
 
 
@@ -61,6 +66,20 @@ def _classify(exc: BaseException) -> tuple[str, int]:
     return type(exc).__name__, 60
 
 
+def _fingerprint(creds: TutaCredentials) -> str:
+    """In-memory digest used only to notice that the stored credentials were replaced."""
+    h = hashlib.sha256()
+    for part in (creds.email, creds.password, creds.totp_secret or ""):
+        data = part.encode("utf-8", "surrogatepass")
+        h.update(len(data).to_bytes(4, "big") + data)
+    return h.hexdigest()
+
+
+def login_failure_reason(exc: BaseException) -> str | None:
+    """The sanitized reason if exc is the error of a login attempt that just failed."""
+    return getattr(exc, "tcb_login_failure", None)
+
+
 class TutaSession:
     def __init__(
         self,
@@ -79,6 +98,7 @@ class TutaSession:
         self._failures = 0
         self._paused_until = 0.0
         self._pause_reason = ""
+        self._failed_fingerprint: str | None = None  # credentials Tuta rejected, if that caused the pause
         self.last_login_at: float | None = None
         self.last_error: str | None = None
 
@@ -134,9 +154,19 @@ class TutaSession:
 
     async def _login(self) -> None:
         now = self._clock()
+        creds = None
         if now < self._paused_until:
-            raise LoginUnavailable(int(self._paused_until - now) + 1, self._pause_reason)
-        creds = await asyncio.to_thread(self._load_credentials)
+            if self._failed_fingerprint is not None:
+                try:
+                    creds = await asyncio.to_thread(self._load_credentials)
+                except CredentialError:
+                    creds = None
+            if creds is None or _fingerprint(creds) == self._failed_fingerprint:
+                raise LoginUnavailable(int(self._paused_until - now) + 1, self._pause_reason)
+            log.info("stored credentials changed since the failed login; trying again")
+            self._failures = 0
+        if creds is None:
+            creds = await asyncio.to_thread(self._load_credentials)
         client = self._client_factory()
         await client.__aenter__()
         try:
@@ -158,13 +188,19 @@ class TutaSession:
             delay = min(base * 2 ** (self._failures - 1), 3600)
             self._paused_until = self._clock() + delay
             self._pause_reason = reason
+            self._failed_fingerprint = _fingerprint(creds) if reason in CREDENTIAL_REASONS else None
             self.last_error = reason
+            try:
+                e.tcb_login_failure = reason  # lets the tool layer explain it (tools.ToolRunner)
+            except AttributeError:
+                pass
             log.error("Tuta login failed: %s; next attempt allowed in %ds", reason, delay)
             raise
         self._client, self._session, self._mail_group_key = client, session, mgk
         self.generation += 1
         self._failures = 0
         self._paused_until = 0.0
+        self._failed_fingerprint = None
         self.last_login_at = time.time()
         self.last_error = None
         log.info("Tuta login ok")

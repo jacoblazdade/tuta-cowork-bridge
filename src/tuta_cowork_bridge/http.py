@@ -5,10 +5,12 @@ Order of checks for every HTTP request:
   1. X-API-Key, constant-time compare -> 401 (nothing else is reachable unauthenticated);
      repeated failures -> 429 lockout for unauthenticated requests
   2. rate limit for authenticated requests (token bucket) -> 429
-  3. path must be the MCP path -> 404
+  3. path must be the MCP path or, if the REST adapter is mounted, under its prefix -> 404
   4. Origin, if present, must be allowlisted -> 403
-  5. body size cap -> 413
-  6. JSON-RPC tools/call names must be in the allowlist -> 403 (independent of the
+  5. REST only: Host must be allowlisted -> 421 (the MCP layer checks its own requests),
+     then the request goes to the adapter (read-only, GET)
+  6. body size cap -> 413
+  7. JSON-RPC tools/call names must be in the allowlist -> 403 (independent of the
      MCP layer's own registry; defence in depth)
 Request logs carry method, path, status and timing only: never headers or bodies.
 """
@@ -92,8 +94,12 @@ def _rpc_tool_names(payload: Any) -> list[str] | None:
 class Guard:
     def __init__(self, app, *, api_key: str | Callable[[], str], mcp_path: str, allowed_tools: frozenset[str],
                  allowed_origins: tuple[str, ...], max_body: int, rate_per_minute: int,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, api=None, api_prefix: str = "/api/v1",
+                 allowed_hosts: list[str] | None = None):
         self.app = app
+        self.api = api
+        self.api_prefix = api_prefix
+        self.allowed_hosts = {h.lower() for h in allowed_hosts or []}
         self._api_key = api_key
         self.mcp_path = mcp_path.rstrip("/")
         self.allowed_tools = allowed_tools
@@ -141,12 +147,18 @@ class Guard:
             return await _send_json(send, 429, {"error": "rate limited"}, [(b"retry-after", b"10")])
 
         path = scope.get("path", "")
-        if path.rstrip("/") != self.mcp_path:
+        is_api = self.api is not None and (path == self.api_prefix or path.startswith(self.api_prefix + "/"))
+        if path.rstrip("/") != self.mcp_path and not is_api:
             return await _send_json(send, 404, {"error": "not found"})
 
         origin = headers.get("origin")
         if origin is not None and origin.decode("latin-1").rstrip("/") not in self.allowed_origins:
             return await _send_json(send, 403, {"error": "origin not allowed"})
+
+        if is_api:
+            if headers.get("host", b"").decode("latin-1").lower() not in self.allowed_hosts:
+                return await _send_json(send, 421, {"error": "host not allowed"})
+            return await self.api(scope, receive, send)
 
         if scope.get("method") != "POST":
             return await self.app(scope, receive, send)

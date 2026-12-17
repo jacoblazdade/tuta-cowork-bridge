@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import logging.handlers
+import os
 import re
 import sys
 
@@ -36,6 +37,8 @@ class RedactingFormatter(logging.Formatter):
 
 def setup_logging(level: str = "INFO", log_file: str | None = None) -> None:
     if log_file:
+        os.close(os.open(log_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+        os.chmod(log_file, 0o600)  # also tightens a file created by an older version
         handler: logging.Handler = logging.handlers.RotatingFileHandler(
             log_file, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
     else:

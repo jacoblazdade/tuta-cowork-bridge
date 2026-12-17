@@ -80,3 +80,80 @@ async def test_close_logs_out(tuta, fake, reader):
 def test_credentials_repr_hides_values():
     c = TutaCredentials(EMAIL, PASSWORD, "SEED")
     assert PASSWORD not in repr(c) and "SEED" not in repr(c) and EMAIL not in repr(c)
+
+
+# -- reauthentication after the owner changes the Tuta password ---------------------
+
+
+class MutableStore:
+    def __init__(self, password):
+        self.password, self.loads = password, 0
+
+    def __call__(self):
+        self.loads += 1
+        return TutaCredentials(EMAIL, self.password, None)
+
+
+async def test_new_stored_password_ends_the_pause_without_a_restart():
+    fake, clock, store = FakeTutaClient(password="new password"), Clock(), MutableStore("old password")
+    s = TutaSession(store, lambda: fake, clock=clock)
+    reader = MailReader(s)
+    with pytest.raises(TutaAPIError):
+        await reader.list_folders()
+    with pytest.raises(LoginUnavailable):  # same stored password: no second attempt against the account
+        await reader.list_folders()
+    assert fake.logins == 1
+    store.password = "new password"  # scripts/setup.sh --credentials
+    assert (await reader.list_folders())["folders"]
+    assert fake.logins == 2 and s.status() == {"logged_in": True, "login_paused_seconds": 0, "last_error": None}
+
+
+async def test_password_changed_while_logged_in():
+    """Tuta closes other sessions on a password change: the next call gets 401, the re-login with the
+    stale password is rejected once, and it recovers as soon as the stored password is replaced."""
+    fake, clock, store = FakeTutaClient(), Clock(), MutableStore(PASSWORD)
+    s = TutaSession(store, lambda: fake, clock=clock)
+    reader = MailReader(s)
+    await reader.list_folders()
+    fake.password = "new password"
+    fake.fail_next = [TutaAPIError(401, "session closed")]
+    with pytest.raises(TutaAPIError):
+        await reader.list_emails(limit=1)
+    assert fake.logins == 2 and s.status()["last_error"] == "rejected credentials"
+    with pytest.raises(LoginUnavailable):
+        await reader.list_emails(limit=1)
+    assert fake.logins == 2
+    store.password = "new password"
+    assert len((await reader.list_emails(limit=1))["emails"]) == 1
+    assert fake.logins == 3
+
+
+async def test_pause_after_a_network_failure_is_not_lifted_by_credentials():
+    class Offline(FakeTutaClient):
+        async def login(self, email, password):
+            self.logins += 1
+            raise aiohttp.ClientConnectionError("down")
+
+    fake, clock, store = Offline(), Clock(), MutableStore(PASSWORD)
+    s = TutaSession(store, lambda: fake, clock=clock)
+    with pytest.raises(aiohttp.ClientConnectionError):
+        await MailReader(s).list_folders()
+    store.password, loads = "something else", store.loads
+    with pytest.raises(LoginUnavailable) as e:
+        await MailReader(s).list_folders()
+    assert e.value.reason == "network error" and fake.logins == 1 and store.loads == loads
+
+
+async def test_tool_error_for_a_rejected_login_says_what_to_do(caplog):
+    from tuta_cowork_bridge.tools import ToolRunner
+
+    secret = "old password"
+    fake = FakeTutaClient(password="new password")
+    s = TutaSession(MutableStore(secret), lambda: fake, clock=Clock())
+    runner = ToolRunner(5, 1)
+    first = await runner("list_folders", MailReader(s).list_folders())
+    paused = await runner("list_folders", MailReader(s).list_folders())
+    for reply in (first, paused):
+        assert "rejected credentials" in reply["error"] and "setup.sh --credentials" in reply["error"]
+        assert secret not in reply["error"] and EMAIL not in reply["error"]
+    assert "Traceback" not in caplog.text and secret not in caplog.text

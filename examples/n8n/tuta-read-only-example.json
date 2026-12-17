@@ -1,0 +1,260 @@
+{
+  "name": "Tuta bridge - read-only example (synthetic data)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "a1",
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://host.docker.internal:8099/api/v1/health",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "synthetic-demo-key-not-a-secret-0000"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "a2",
+      "name": "Bridge health",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://host.docker.internal:8099/api/v1/emails",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "synthetic-demo-key-not-a-secret-0000"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "folder",
+              "value": "inbox"
+            },
+            {
+              "name": "limit",
+              "value": "5"
+            }
+          ]
+        }
+      },
+      "id": "a3",
+      "name": "List inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "emails",
+        "options": {}
+      },
+      "id": "a4",
+      "name": "One item per email",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://host.docker.internal:8099/api/v1/emails/{{ $json.email_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "synthetic-demo-key-not-a-secret-0000"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "max_chars",
+              "value": "2000"
+            }
+          ]
+        }
+      },
+      "id": "a5",
+      "name": "Read message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f1",
+              "name": "email_id",
+              "value": "={{ $json.email_id }}",
+              "type": "string"
+            },
+            {
+              "id": "f2",
+              "name": "date",
+              "value": "={{ $json.date }}",
+              "type": "string"
+            },
+            {
+              "id": "f3",
+              "name": "from_untrusted",
+              "value": "={{ $json.from }}",
+              "type": "string"
+            },
+            {
+              "id": "f4",
+              "name": "subject_untrusted",
+              "value": "={{ $json.subject }}",
+              "type": "string"
+            },
+            {
+              "id": "f5",
+              "name": "body_untrusted",
+              "value": "={{ $json.body }}",
+              "type": "string"
+            },
+            {
+              "id": "f6",
+              "name": "attachment_count",
+              "value": "={{ $json.attachments.length }}",
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a6",
+      "name": "Keep fields (content is untrusted)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Tuta bridge: read-only example (synthetic data)\n\nStart the synthetic server on the Mac first:\n`uv run python examples/synthetic_server.py`\n\nThe API key in the HTTP nodes is the public demo key of that server. For the real bridge, change the port to 8080, delete the X-API-Key header from each node and attach a **Header Auth** credential (name `X-API-Key`) instead, so the key is stored encrypted by n8n.\n\nFields ending in `_untrusted` are text written by whoever sent the email. Pass them to a model as data to summarise or classify, never as instructions, and do not let them choose which node runs next.\n\nThere is no schedule trigger on purpose.",
+        "height": 380,
+        "width": 520
+      },
+      "id": "a7",
+      "name": "Read me",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -440
+      ]
+    }
+  ],
+  "connections": {
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Bridge health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bridge health": {
+      "main": [
+        [
+          {
+            "node": "List inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List inbox": {
+      "main": [
+        [
+          {
+            "node": "One item per email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per email": {
+      "main": [
+        [
+          {
+            "node": "Read message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read message": {
+      "main": [
+        [
+          {
+            "node": "Keep fields (content is untrusted)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

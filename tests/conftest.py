@@ -36,3 +36,7 @@ class FakeStore:
 
     def api_key(self):
         return self.key
+
+    def status(self):
+        return {"TUTA_EMAIL": True, "TUTA_PASSWORD": bool(self.password), "TUTA_TOTP_SECRET": bool(self.totp),
+                "TCB_API_KEY": bool(self.key)}

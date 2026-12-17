@@ -20,7 +20,8 @@ chmod 700 "$TCB_LOG_DIR"
 xml_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
 env_xml=""
-while IFS='=' read -r key value; do
+while IFS='=' read -r key value || [[ -n "$key" ]]; do  # || ...: last line without a newline
+  value="${value%$'\r'}"
   [[ "$key" =~ ^TCB_[A-Z_]+$ ]] || continue
   env_xml+="    <key>$key</key><string>$(printf '%s' "$value" | xml_escape)</string>"$'\n'
 done < "$TCB_ENV_FILE"

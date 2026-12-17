@@ -2,6 +2,34 @@
 
 All notable changes to this project. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+- Read-only REST adapter under `/api/v1` on the network service (folders, list, search, read,
+  metadata, thread, `health`, `auth`) for n8n, web applications and monitors. It calls the same
+  code as the MCP tools and returns the same JSON, with an HTTP status per outcome.
+- `TCB_HTTP_WRITE_TOOLS`: write groups of the network service only, so it can be read-only while
+  stdio clients keep write tools. Unset keeps the previous behaviour.
+- `TCB_LOCAL_HOSTS`: extra Host names for loopback clients such as Docker's `host.docker.internal`.
+- `examples/synthetic_server.py` (the service on a made-up mailbox) and an n8n example workflow.
+- `docs/INTEGRATION.md`, `docs/MUTATIONS.md`, `scripts/api.sh`; `scripts/status.sh` shows REST health.
+- `scripts/mcp-stdio.sh`: starts the bridge over stdio for the Claude desktop app, with the same
+  `bridge.env` settings as the launchd service. No port and no API key on this path.
+- README: "What works" table (attachments, drafts, calendar, move/trash/send) and how the stdio
+  path behaves.
+
+### Fixed
+- Re-authentication after a Tuta password change: a login pause caused by rejected credentials
+  now ends as soon as the stored credentials differ from the ones that failed, so
+  `scripts/setup.sh --credentials` is enough and the bridge needs no restart. Tool errors for a
+  failed login name the reason and the fix instead of "Tuta API error (HTTP 401)".
+- stdio: SIGTERM/SIGINT/SIGHUP now log out of Tuta and exit. Before, a bridge stopped by a
+  signal left its Tuta session open.
+- stdio: the Keychain helper no longer inherits the bridge's stdin (the JSON-RPC channel).
+- `bridge.env`: a last line without a trailing newline was ignored, and Windows line endings
+  ended up in values (launcher and `install-service.sh`).
+- The log file is created owner-only (0600); an existing one is tightened at startup.
+
 ## 1.1.0 — 2026-10-18
 
 ### Added
