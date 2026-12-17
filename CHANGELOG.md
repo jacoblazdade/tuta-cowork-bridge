@@ -4,6 +4,16 @@ All notable changes to this project. Versions follow [Semantic Versioning](https
 
 ## Unreleased
 
+### Security
+- Dependencies raised for published advisories: aiohttp 3.13.5 to 3.14.5, cryptography 44.0.3
+  to 50.0.2 (bundles a fixed OpenSSL), certifi 2026.7.22 to 2026.11.20 (removes distrusted
+  roots), opentelemetry-api 1.45.1 to 1.46.1, and for development pytest 8.4.2 to 9.0.3 with
+  pytest-asyncio 1.5.0. aiohttp and cryptography are now ahead of tutaproxy's own pins.
+- The MCP path accepts POST only (405 otherwise). A `GET` used to open an event stream that
+  never carried anything and held a connection.
+- A JSON-RPC body whose object repeats a key is refused (400), so the tool allowlist check and
+  the MCP layer cannot read one request two ways.
+
 ### Added
 - Read-only REST adapter under `/api/v1` on the network service (folders, list, search, read,
   metadata, thread, `health`, `auth`) for n8n, web applications and monitors. It calls the same

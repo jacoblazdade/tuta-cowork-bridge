@@ -45,7 +45,7 @@ threat model.
 | `connector_status` | Version, read-only flag, enabled write groups, Tuta session state |
 
 Reading an email does **not** mark it as read. Custom folders and labels work everywhere a
-folder is accepted, by name or `folder_id` (e.g. `search_emails(folder="Freelance", sender="…")`).
+folder is accepted, by name or `folder_id` (e.g. `search_emails(folder="Example folder", sender="…")`).
 
 ### Write tools (opt-in)
 

@@ -79,16 +79,16 @@ async def test_mark_and_label(reader, tuta, fake):
 
 async def test_create_and_rename_folder(reader, tuta, fake):
     w = writer_for(tuta, reader)
-    r = await w.create_folder("Freelance 2026")
-    assert r["created"]["name"] == "Freelance 2026" and r["created"]["type"] == "custom"
-    assert (await w.create_folder("Sub", parent="Freelance 2026"))["created"]["name"] == "Sub"
+    r = await w.create_folder("Example 2026")
+    assert r["created"]["name"] == "Example 2026" and r["created"]["type"] == "custom"
+    assert (await w.create_folder("Sub", parent="Example 2026"))["created"]["name"] == "Sub"
     with pytest.raises(InputError):
-        await w.create_folder("freelance 2026")  # duplicate
+        await w.create_folder("example 2026")  # duplicate
     with pytest.raises(InputError):
         await w.create_folder("bad\nname")
-    assert (await w.rename_folder("Freelance 2026", "Kundenprojekte"))["new_name"] == "Kundenprojekte"
+    assert (await w.rename_folder("Example 2026", "Example renamed"))["new_name"] == "Example renamed"
     names = {f["name"] for f in (await reader.list_folders())["folders"]}
-    assert "Kundenprojekte" in names
+    assert "Example renamed" in names
     with pytest.raises(InputError):
         await w.rename_folder("inbox", "x")
 
