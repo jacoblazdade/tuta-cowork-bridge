@@ -9,8 +9,12 @@ Order of checks for every HTTP request:
   4. Origin, if present, must be allowlisted -> 403
   5. REST only: Host must be allowlisted -> 421 (the MCP layer checks its own requests),
      then the request goes to the adapter (read-only, GET)
-  6. body size cap -> 413
-  7. JSON-RPC tools/call names must be in the allowlist -> 403 (independent of the
+  6. MCP path: POST only -> 405 (stateless JSON responses; a GET would open an event
+     stream that never carries anything and holds a connection)
+  7. body size cap -> 413
+  8. a JSON object that repeats a key -> 400 (no room for this check and the MCP layer
+     to read one body two ways)
+  9. JSON-RPC tools/call names must be in the allowlist -> 403 (independent of the
      MCP layer's own registry; defence in depth)
 Request logs carry method, path, status and timing only: never headers or bodies.
 """
@@ -75,6 +79,17 @@ async def _send_json(send, status: int, body: dict, extra_headers: list | None =
                (b"cache-control", b"no-store")] + (extra_headers or [])
     await send({"type": "http.response.start", "status": status, "headers": headers})
     await send({"type": "http.response.body", "body": data})
+
+
+class _DuplicateKey(ValueError):
+    pass
+
+
+def _unique_keys(pairs: list) -> dict:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise _DuplicateKey
+    return out
 
 
 def _rpc_tool_names(payload: Any) -> list[str] | None:
@@ -161,7 +176,7 @@ class Guard:
             return await self.api(scope, receive, send)
 
         if scope.get("method") != "POST":
-            return await self.app(scope, receive, send)
+            return await _send_json(send, 405, {"error": "method not allowed"}, [(b"allow", b"POST")])
 
         declared = headers.get("content-length")
         if declared is not None:
@@ -186,7 +201,10 @@ class Guard:
         body = b"".join(chunks)
 
         try:
-            names = _rpc_tool_names(json.loads(body)) if body else []
+            names = _rpc_tool_names(json.loads(body, object_pairs_hook=_unique_keys)) if body else []
+        except _DuplicateKey:
+            return await _send_json(send, 400, {"jsonrpc": "2.0", "id": None,
+                                                "error": {"code": -32600, "message": "duplicate key in JSON object"}})
         except (ValueError, UnicodeDecodeError):
             names = []  # malformed JSON: let the MCP layer produce its own parse error
         for name in names or []:

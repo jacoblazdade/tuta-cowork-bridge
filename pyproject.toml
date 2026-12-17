@@ -7,11 +7,12 @@ requires-python = ">=3.12,<3.14"
 dependencies = [
     "mcp==2.3.0",
     "uvicorn==0.54.0",
-    "certifi==2026.7.22",
-    # Same pins as vendor/tutaproxy-public/requirements.txt (v1.3.18).
-    "aiohttp==3.13.5",
+    "certifi==2026.11.20",
+    # tutaproxy v1.3.18 pins aiohttp 3.13.5 and cryptography 44.0.3; both are raised here
+    # for security fixes. The other three match vendor/tutaproxy-public/requirements.txt.
+    "aiohttp==3.14.5",
     "argon2-cffi==25.1.0",
-    "cryptography==44.0.3",
+    "cryptography==50.0.2",
     "kyber-py==1.2.0",
     "lz4==4.4.5",
 ]
@@ -22,8 +23,8 @@ tuta-cowork-bridge = "tuta_cowork_bridge.main:main"
 [dependency-groups]
 dev = [
     "httpx==0.28.1",
-    "pytest==8.4.2",
-    "pytest-asyncio==1.2.0",
+    "pytest==9.0.3",
+    "pytest-asyncio==1.5.0",
 ]
 
 [build-system]

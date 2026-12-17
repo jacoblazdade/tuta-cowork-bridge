@@ -198,3 +198,28 @@ async def test_logs_contain_no_secrets_or_content(http, caplog):
     out = "\n".join(fmt.format(r) for r in caplog.records)
     for leak in (API_KEY, PASSWORD, "Project kickoff", "Body 29", "alice@example.org", "owner@example.test"):
         assert leak not in out
+
+
+@pytest.mark.parametrize("method", ["GET", "DELETE", "PUT", "PATCH"])
+async def test_mcp_path_is_post_only(http, method):
+    # Stateless JSON mode: a GET would open an event stream that never ends.
+    r = await http.request(method, "/mcp", headers=headers())
+    assert r.status_code == 405
+    assert r.headers["allow"] == "POST"
+    assert http.fake.logins == 0
+
+
+@pytest.mark.parametrize("body", [
+    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_email","arguments":{}},'
+    '"params":{"name":"list_folders","arguments":{}}}',
+    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_folders","arguments":{}},'
+    '"params":{"name":"send_email","arguments":{}}}',
+    '{"jsonrpc":"2.0","id":1,"method":"ping","method":"tools/call","params":{"name":"send_email","arguments":{}}}',
+    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_folders","name":"send_email","arguments":{}}}',
+])
+async def test_duplicate_json_keys_rejected(http, body):
+    # The guard and the MCP layer must never be able to read one body two ways.
+    r = await http.post("/mcp", content=body, headers=headers())
+    assert r.status_code == 400
+    assert r.json()["error"]["message"] == "duplicate key in JSON object"
+    assert http.fake.logins == 0
