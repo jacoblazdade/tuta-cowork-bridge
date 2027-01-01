@@ -12,7 +12,7 @@ dependencies = [
     # for security fixes. The other three match vendor/tutaproxy-public/requirements.txt.
     "aiohttp==3.14.5",
     "argon2-cffi==25.1.0",
-    "cryptography==50.0.2",
+    "cryptography==51.0.1",
     "kyber-py==1.2.0",
     "lz4==4.4.5",
 ]
